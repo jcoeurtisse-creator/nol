@@ -146,7 +146,9 @@ const fields: Record<ChannelProvider, Set<string>> = {
     'WHATSAPP_APP_SECRET',
     'WHATSAPP_PHONE_NUMBER_ID',
     'WHATSAPP_ALLOWED_NUMBER',
+    'WHATSAPP_ALLOWED_NUMBERS',
     'WHATSAPP_ALLOWED_LID',
+    'WHATSAPP_ALLOWED_LIDS',
     'WHATSAPP_VERIFY_TOKEN',
     'WHATSAPP_PAIRING_CODE_HASH',
     'WHATSAPP_PAIRING_EXPIRES_AT',
@@ -182,6 +184,20 @@ export function managedChannelEnvironment(environment: Record<string, string | u
         throw new Error('WHATSAPP_ALLOWED_NUMBER must contain 7 to 15 digits.');
       if (values.WHATSAPP_ALLOWED_LID && !/^\d{1,32}@lid$/.test(values.WHATSAPP_ALLOWED_LID))
         throw new Error('WHATSAPP_ALLOWED_LID must be a WhatsApp private ID.');
+      const numbers = (values.WHATSAPP_ALLOWED_NUMBERS ?? '')
+        .split(',')
+        .map((number) => number.trim())
+        .filter(Boolean);
+      if (numbers.some((number) => !/^\d{7,15}$/.test(number)))
+        throw new Error('WHATSAPP_ALLOWED_NUMBERS must contain comma-separated phone numbers.');
+      values.WHATSAPP_ALLOWED_NUMBERS = numbers.join(',');
+      const lids = (values.WHATSAPP_ALLOWED_LIDS ?? '')
+        .split(',')
+        .map((lid) => lid.trim())
+        .filter(Boolean);
+      if (lids.some((lid) => !/^\d{1,32}@lid$/.test(lid)))
+        throw new Error('WHATSAPP_ALLOWED_LIDS must contain comma-separated WhatsApp private IDs.');
+      if (lids.length) values.WHATSAPP_ALLOWED_LIDS = lids.join(',');
     }
     if (provider === 'telegram' && values[mode] === 'polling')
       values.TELEGRAM_WEBHOOK_SECRET_TOKEN ||= randomBytes(32).toString('base64url');
@@ -589,11 +605,27 @@ export async function createChannelSettings(
   function ownerSettings(
     provider: ChannelProvider,
     request: ChannelPairingRequest,
+    configured: Record<string, string>,
   ): Record<string, string> {
     if (provider === 'telegram') return { TELEGRAM_ALLOWED_USER_ID: request.senderId };
+    if (configured.WHATSAPP_MODE === 'cloud')
+      return request.senderId.endsWith('@lid')
+        ? { WHATSAPP_ALLOWED_LID: request.threadId }
+        : { WHATSAPP_ALLOWED_NUMBER: request.senderId };
+    const numbers = new Set([
+      ...(configured.WHATSAPP_ALLOWED_NUMBERS ?? '').split(',').filter(Boolean),
+      ...(configured.WHATSAPP_ALLOWED_NUMBER ? [configured.WHATSAPP_ALLOWED_NUMBER] : []),
+    ]);
+    const lids = new Set([
+      ...(configured.WHATSAPP_ALLOWED_LIDS ?? '').split(',').filter(Boolean),
+      ...(configured.WHATSAPP_ALLOWED_LID ? [configured.WHATSAPP_ALLOWED_LID] : []),
+    ]);
+    if (/^\d{7,15}$/.test(request.senderId)) numbers.add(request.senderId);
+    else if (/^\d{1,32}@lid$/.test(request.senderId)) lids.add(request.senderId);
+    if (/^\d{1,32}@lid$/.test(request.threadId)) lids.add(request.threadId);
     return {
-      ...(request.senderId.endsWith('@lid') ? {} : { WHATSAPP_ALLOWED_NUMBER: request.senderId }),
-      ...(request.threadId.endsWith('@lid') ? { WHATSAPP_ALLOWED_LID: request.threadId } : {}),
+      WHATSAPP_ALLOWED_NUMBERS: [...numbers].join(','),
+      ...(lids.size ? { WHATSAPP_ALLOWED_LIDS: [...lids].join(',') } : {}),
     };
   }
   async function pair(request: ChannelPairingRequest, signal?: AbortSignal) {
@@ -632,7 +664,7 @@ export async function createChannelSettings(
       } = withoutPairing(configured);
       await replaceRow(
         row,
-        { ...settings, ...ownerSettings(provider.data, request) },
+        { ...settings, ...ownerSettings(provider.data, request, configured) },
         {
           ...summary,
           pairedUser: request.senderName,

@@ -1,37 +1,19 @@
 # Nod chat backend
 
-This backend serves the Nod web chat using Nod's existing application runtime,
-database, account store, and message pipeline. It does not forward chat requests
-to a separately running Nod server. It exposes chat, memory management, and the
-related account, configuration, preference, speech-input, app-catalog,
-app-connection, usage/trust, upload, and artifact routes needed by Nod Web.
-Other Nod API routes return `404`; Telegram is disabled, while WhatsApp setup
-and delivery are enabled. Schedule creation, updates, history, and execution
-are enabled. Tasks support listing, details and activity, workspace-command
-history, title and model updates, stopping work, and schedule drafts from
-completed tasks. Local file settings expose the current protected-folder list
-and let the owner restore access to a folder; the existing preferences route
-controls whether local file access is enabled. Onboarding profile answers and
-updates-email signup use Nod's existing privacy-aware handling; signup requires
-explicit consent and enabled usage-data sharing. Usage supports reading the
-activity and trust ledger, exporting
-activity, and updating spending limits. The vault supports listing, viewing,
-revealing, importing, creating, editing, and deleting the owner's entries.
-Model connections can be added, changed, refreshed, and removed; model
-selection, backups, routes, and sign-in use Nod's existing model service.
-The memory page supports reviewing, creating, editing, importing, exporting,
-archiving, restoring, and forgetting notes and learned skills using Nod's
-existing memory service and storage.
-Hourly background memory reflection runs when memory is enabled and a memory
-model is configured. Eligible completed tasks may also be reviewed for reusable
-procedures and saved as learned skills when a memory model is configured.
-Neither feature reprocesses existing entries or tasks.
+This backend serves Nod Web using the existing Nody application runtime,
+database, model settings, and message pipeline. It keeps the existing model
+configuration routes and UI. Browser and isolated workspace containers,
+Telegram, heartbeat, desktop mode, memory learning, and procedure curation are
+disabled for this chat and WhatsApp test runtime. Ordinary conversation remains
+available when the workspace is disabled; file and shell tasks that require it
+are unavailable.
 
 ## Run
 
 Copy `.env.example` to `.env` for backend-specific settings, then install
 dependencies and start the backend. Settings from Nod's root `.env`, including
-`DATABASE_URL`, are used when they are not set in the backend `.env`.
+`DATABASE_URL`, are used when they are not set in the backend `.env`. Model
+connections continue to use the existing settings page and encrypted storage.
 
 ```sh
 npm install
@@ -69,6 +51,20 @@ use wildcard origins.
 
 `GET /api/health` reports backend health and requires the same access cookie as
 other API routes. The access-token exchange and privacy notice are public.
+
+For linked WhatsApp testing, set `WHATSAPP_MODE=linked`,
+`WHATSAPP_ENABLED=true`, and `WHATSAPP_POLICY_CONFIRMED=true`. Additional
+authorized senders can be listed in `WHATSAPP_ALLOWED_NUMBERS` as comma-separated
+international phone digits. When channel settings are managed by Nod instead,
+additional people can be approved one at a time through the WhatsApp pairing
+flow. Private chats keep their WhatsApp chat ID as the thread ID. Group
+messages are accepted only from an authorized sender when they mention the bot
+or reply to one of its messages.
+
+This backend runs in chat-only workspace mode: ordinary conversation and
+available connected tools work without Docker. File and shell tasks that need
+an isolated workspace are unavailable in this configuration. The agent receives
+an explicit capability notice instead of failing to open the chat turn.
 
 ## Check
 

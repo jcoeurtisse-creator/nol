@@ -58,6 +58,7 @@ export type WhatsAppDrop = {
     | 'lid_lookup_failed'
     | 'decrypt_failed'
     | 'unsupported_type'
+    | 'group_not_addressed'
     | 'resend_ignored'
     | 'queue_full';
   addressing: 'lid' | 'phone' | 'other';
@@ -71,7 +72,9 @@ type Socket = Pick<
 
 export function createWhatsAppLinkedTransport(options: {
   allowedNumber?: string;
+  allowedNumbers?: readonly string[];
   allowedLid?: string;
+  allowedLids?: readonly string[];
   store: ChannelSessionStore;
   createSocket?: (configuration: Parameters<typeof makeWASocket>[0]) => Socket | Promise<Socket>;
   download?: typeof downloadMediaMessage;
@@ -90,7 +93,7 @@ export function createWhatsAppLinkedTransport(options: {
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let attempt = 0;
   let linkedAt = 0;
-  let learnedLid: string | undefined;
+  const learnedLids = new Map<string, string>();
   const revokedLids = new Set<string>();
   let state: ChannelLinkStatus = { state: 'connecting' };
   const lifetime = new AbortController();
@@ -107,13 +110,19 @@ export function createWhatsAppLinkedTransport(options: {
     });
   const pairingId = randomUUID();
   const sentIds = new Set<string>();
+  const addressedGroups = new Set<string>();
   const incoming: InboundMessage[] = [];
   const reactions: InboundReaction[] = [];
   const pairings: ChannelPairingRequest[] = [];
   let inputListener: (() => void) | undefined;
-  let allowedNumber = options.allowedNumber;
-  let allowedLid = options.allowedLid;
-  let otherPhone = allowedNumber ?? allowedLid;
+  const allowedNumbers = new Set(
+    [options.allowedNumber, ...(options.allowedNumbers ?? [])]
+      .filter((value): value is string => Boolean(value && /^\d{7,15}$/.test(value))),
+  );
+  const allowedLids = new Set(
+    [options.allowedLid, ...(options.allowedLids ?? [])]
+      .filter((value): value is string => Boolean(value && /^\d{1,32}@lid$/.test(value))),
+  );
   let received = Promise.resolve();
   let queued = 0;
   const drops = new Map<string, { at: number; suppressed: number }>();
@@ -181,7 +190,7 @@ export function createWhatsAppLinkedTransport(options: {
     const own = ownNumber();
     if (!own) return false;
     channel.accountId = `linked:${own}`;
-    channel.allowedSenderIds = otherPhone && otherPhone !== own ? [own, otherPhone] : [own];
+    channel.allowedSenderIds = [...new Set([own, ...allowedNumbers, ...allowedLids])];
     channel.status = 'configured';
     state.accountHandle = `+${own}`;
     state.accountName = auth.creds.me?.name?.slice(0, 200);
@@ -208,35 +217,75 @@ export function createWhatsAppLinkedTransport(options: {
     message: WAMessage,
     current: Socket,
   ): Promise<
-    { phone: string; jid: string } | { stranger: string; jid: string } | WhatsAppDrop['reason']
+    { senderId: string; jid: string; threadId: string }
+    | { stranger: string; jid: string; threadId: string }
+    | WhatsAppDrop['reason']
   > {
     const jid = message.key.remoteJid;
-    if (!jid || message.key.participant || !/^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/.test(jid))
+    const group = typeof jid === 'string' && jid.endsWith('@g.us');
+    const senderJid = group ? message.key.participant : jid;
+    const alternateJid = group ? message.key.participantAlt : message.key.remoteJidAlt;
+    if (!jid || (!group && message.key.participant)
+      || (group && (!senderJid || !/^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/.test(senderJid)))
+      || (!group && !/^\d+(?::\d+)?@(s\.whatsapp\.net|lid)$/.test(jid)))
       return 'unsupported_chat';
-    const normalizedJid = jidNormalizedUser(jid);
+    const normalizedJid = jidNormalizedUser(senderJid!);
     const own = ownNumber();
     if (message.key.fromMe)
       return own && (normalizedJid === `${own}@s.whatsapp.net` || normalizedJid === ownLid(current))
-        ? { phone: own, jid: normalizedJid }
+        ? { senderId: own, jid: normalizedJid, threadId: jid }
         : 'from_me';
-    if (revokedLids.has(normalizedJid)) return { stranger: normalizedJid, jid: normalizedJid };
-    if (allowedLid && normalizedJid === allowedLid)
-      return { phone: otherPhone!, jid: normalizedJid };
-    let phone = numberOf(jid) ?? numberOf(message.key.remoteJidAlt);
-    if (!phone && jid.endsWith('@lid'))
+    if (revokedLids.has(normalizedJid))
+      return { stranger: normalizedJid, jid: normalizedJid, threadId: jid };
+    if (allowedLids.has(normalizedJid))
+      return { senderId: normalizedJid, jid: normalizedJid, threadId: jid };
+    let phone = numberOf(senderJid) ?? numberOf(alternateJid);
+    if (!phone && normalizedJid.endsWith('@lid'))
       phone = numberOf(
-        await current.signalRepository.lidMapping.getPNForLID(jid).catch(() => null),
+        await current.signalRepository.lidMapping.getPNForLID(normalizedJid).catch(() => null),
       );
-    if (!phone && allowedNumber && jid.endsWith('@lid')) {
-      const lid = await current.signalRepository.lidMapping
-        .getLIDForPN(`${allowedNumber}@s.whatsapp.net`)
-        .catch(() => false as const);
-      if (lid === false) return 'lid_lookup_failed';
-      if (lid ? jidNormalizedUser(lid) === normalizedJid : normalizedJid === learnedLid)
-        phone = allowedNumber;
+    if (!phone && normalizedJid.endsWith('@lid')) {
+      const learnedPhone = learnedLids.get(normalizedJid);
+      if (learnedPhone) phone = learnedPhone;
+      for (const allowedNumber of allowedNumbers) {
+        if (phone) break;
+        const lid = await current.signalRepository.lidMapping
+          .getLIDForPN(`${allowedNumber}@s.whatsapp.net`)
+          .catch(() => false as const);
+        if (lid === false) return 'lid_lookup_failed';
+        if (lid && jidNormalizedUser(lid) === normalizedJid) phone = allowedNumber;
+      }
     }
-    if (phone && phone === allowedNumber) return { phone, jid: normalizedJid };
-    return { stranger: phone ?? normalizedJid, jid: normalizedJid };
+    if (phone && (phone === own || allowedNumbers.has(phone)))
+      return { senderId: phone, jid: normalizedJid, threadId: jid };
+    return { stranger: phone ?? normalizedJid, jid: normalizedJid, threadId: jid };
+  }
+
+  function sameJid(left: string, right: string) {
+    return jidNormalizedUser(left) === jidNormalizedUser(right);
+  }
+
+  function groupAddressesBot(context: ReturnType<typeof normalizeMessageContent>, current: Socket) {
+    const messageContext = context?.extendedTextMessage?.contextInfo
+      ?? context?.imageMessage?.contextInfo
+      ?? context?.videoMessage?.contextInfo
+      ?? context?.documentMessage?.contextInfo
+      ?? context?.audioMessage?.contextInfo
+      ?? context?.stickerMessage?.contextInfo
+      ?? context?.locationMessage?.contextInfo
+      ?? context?.liveLocationMessage?.contextInfo
+      ?? context?.contactMessage?.contextInfo
+      ?? context?.contactsArrayMessage?.contextInfo;
+    if (!messageContext) return false;
+    const ownJids = [auth?.creds.me?.id, auth?.creds.me?.lid, current.user?.id, current.user?.lid]
+      .filter((jid): jid is string => typeof jid === 'string');
+    const mentioned = messageContext.mentionedJid?.some((jid) =>
+      ownJids.some((ownJid) => sameJid(jid, ownJid)),
+    ) ?? false;
+    const reply = messageContext.stanzaId && sentIds.has(messageContext.stanzaId)
+      && (!messageContext.participant
+        || ownJids.some((ownJid) => sameJid(messageContext.participant!, ownJid)));
+    return mentioned || Boolean(reply);
   }
   function attachment(message: WAMessage): MessagingAttachment[] {
     const content = normalizeMessageContent(message.message);
@@ -356,7 +405,9 @@ export function createWhatsAppLinkedTransport(options: {
     if (typeof source === 'string') return drop(source, message);
     if (!('stranger' in source) && revokedLids.has(source.jid)) return drop('not_owner', message);
     const content = normalizeMessageContent(message.message);
+    const group = message.key.remoteJid?.endsWith('@g.us') === true;
     if ('stranger' in source) {
+      if (group) return drop('not_owner', message);
       const code = /^[A-Za-z0-9_-]{32}$/.exec(
         (content?.conversation ?? content?.extendedTextMessage?.text ?? '').trim(),
       )?.[0];
@@ -367,7 +418,7 @@ export function createWhatsAppLinkedTransport(options: {
         senderId: source.stranger,
         senderName: message.pushName?.trim().slice(0, 200) || 'Your other phone',
         messageId: id,
-        threadId: source.jid,
+        threadId: source.threadId,
         code,
         sentAt: new Date(at),
       });
@@ -381,13 +432,18 @@ export function createWhatsAppLinkedTransport(options: {
           : 'unsupported_type',
         message,
       );
+    if (group) {
+      if (!groupAddressesBot(content, current))
+        return drop('group_not_addressed', message);
+      addressedGroups.add(message.key.remoteJid!);
+    }
     const reaction = content.reactionMessage;
     if (reaction?.key?.id) {
       if (reactions.length < 1000)
         reactions.push({
           channelId: 'whatsapp',
           accountId: channel.accountId!,
-          senderId: source.phone,
+          senderId: source.senderId,
           messageId: reaction.key.id,
           reaction: reaction.text || null,
         });
@@ -418,9 +474,9 @@ export function createWhatsAppLinkedTransport(options: {
     incoming.push({
       channelId: 'whatsapp',
       accountId: channel.accountId!,
-      senderId: source.phone,
+      senderId: source.senderId,
       messageId: id,
-      threadId: source.jid,
+      threadId: source.threadId,
       text,
       sentAt: new Date(at),
       ...(context?.stanzaId ? { replyToMessageId: context.stanzaId } : {}),
@@ -451,32 +507,32 @@ export function createWhatsAppLinkedTransport(options: {
       defaultQueryTimeoutMs: 30_000,
       qrTimeout: qrLifetimeMs,
       shouldIgnoreJid: (jid) =>
-        jid === 'status@broadcast' || jid.endsWith('@g.us') || jid.endsWith('@newsletter'),
+        jid === 'status@broadcast' || jid.endsWith('@newsletter'),
     });
     if (closed || halted) {
       current.end(undefined);
       return;
     }
     socket = current;
-    learnedLid = undefined;
+    learnedLids.clear();
     current.ev.on('lid-mapping.update', ({ lid, pn }) => {
       if (
         closed ||
         halted ||
         socket !== current ||
-        !allowedNumber ||
+        !allowedNumbers.size ||
         !/^\d+(?::\d+)?@lid$/.test(lid)
       )
         return;
       const phone = numberOf(pn);
       if (!phone) return;
       const jid = jidNormalizedUser(lid);
-      if (phone === allowedNumber) {
+      if (allowedNumbers.has(phone)) {
         revokedLids.delete(jid);
-        learnedLid = jid;
+        learnedLids.set(jid, phone);
       } else {
         revokedLids.add(jid);
-        if (learnedLid === jid) learnedLid = undefined;
+        learnedLids.delete(jid);
       }
     });
     current.ev.on('creds.update', (update) => {
@@ -698,11 +754,15 @@ export function createWhatsAppLinkedTransport(options: {
     })().catch(() => {});
   }
   const target = (input: { channelId: string; accountId: string; threadId: string }) => {
+    const direct = /^\d+@(s\.whatsapp\.net|lid)$/.test(input.threadId)
+      && (allowedNumbers.has(numberOf(input.threadId) ?? '')
+        || allowedLids.has(jidNormalizedUser(input.threadId))
+        || selfChat(input.threadId));
+    const group = /^\d+-\d+@g\.us$/.test(input.threadId) && addressedGroups.has(input.threadId);
     if (
       input.channelId !== 'whatsapp' ||
       input.accountId !== channel.accountId ||
-      !/^\d+@(s\.whatsapp\.net|lid)$/.test(input.threadId) ||
-      (!otherPhone && !selfChat(input.threadId))
+      (!direct && !group)
     )
       throw new Error('The WhatsApp target is unavailable.');
   };
@@ -722,10 +782,10 @@ export function createWhatsAppLinkedTransport(options: {
     },
     link(request) {
       if (request.channelId !== 'whatsapp') return;
-      allowedNumber = request.senderId.endsWith('@lid') ? undefined : request.senderId;
-      allowedLid = request.threadId.endsWith('@lid') ? request.threadId : undefined;
-      otherPhone = allowedNumber ?? allowedLid;
-      learnedLid = undefined;
+      if (/^\d{7,15}$/.test(request.senderId)) allowedNumbers.add(request.senderId);
+      else if (/^\d{1,32}@lid$/.test(request.senderId)) allowedLids.add(request.senderId);
+      if (/^\d{1,32}@lid$/.test(request.threadId)) allowedLids.add(request.threadId);
+      learnedLids.clear();
       revokedLids.clear();
       identity();
     },

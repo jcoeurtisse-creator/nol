@@ -11,9 +11,9 @@ export async function createChatRuntime(callbackOrigin?: string): Promise<Fastif
     {
       workers: false,
       threadWorkersOnly: true,
-      memoryLearning: true,
-      procedureCuration: true,
-      scheduleWorkers: true,
+      memoryLearning: false,
+      procedureCuration: false,
+      scheduleWorkers: false,
       channelProviders: ['whatsapp'],
       heartbeat: false,
       ...(callbackOrigin ? { callbackOrigin } : {}),

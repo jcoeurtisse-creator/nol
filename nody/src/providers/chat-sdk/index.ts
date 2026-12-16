@@ -507,9 +507,12 @@ export function createChatSdkTransport(
     status: channel.status,
     missing: channel.missing,
     accountId: channel.provider === 'telegram' ? telegramAccountId : env.WHATSAPP_PHONE_NUMBER_ID,
-    allowedSenderIds: [
-      channel.provider === 'telegram' ? env.TELEGRAM_ALLOWED_USER_ID : env.WHATSAPP_ALLOWED_NUMBER,
-    ].filter((value): value is string => Boolean(value)),
+    allowedSenderIds: channel.provider === 'telegram'
+      ? [env.TELEGRAM_ALLOWED_USER_ID].filter((value): value is string => Boolean(value))
+      : [...new Set([
+          env.WHATSAPP_ALLOWED_NUMBER,
+          ...(env.WHATSAPP_ALLOWED_NUMBERS ?? '').split(',').map((value) => value.trim()),
+        ].filter((value): value is string => Boolean(value)))],
     ...(channel.provider === 'whatsapp'
       ? { supportsAttachments: true, replyWindowMs: 86400000, presenceMs: 20000 }
       : { supportsAttachments: true, presenceMs: 3000 }),
