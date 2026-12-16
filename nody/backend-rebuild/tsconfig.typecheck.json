@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "fastify": ["./node_modules/fastify"],
+      "pg": ["./node_modules/@types/pg/index.d.ts"],
+      "zod": ["./node_modules/zod"],
+      "dotenv/config": ["./node_modules/dotenv/dist/config.d.ts"]
+    }
+  }
+}

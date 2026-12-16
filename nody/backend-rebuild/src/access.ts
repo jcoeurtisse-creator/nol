@@ -43,8 +43,8 @@ export function registerAccess(
       .header('Cache-Control', 'no-store')
       .header('Content-Security-Policy', "frame-ancestors 'none'");
 
-    // Host restriction disabled for development; allow all hosts.
-    void request;
+    if (!hosts.has((request.headers.host ?? '').toLowerCase()))
+      return reply.code(403).send({ error: 'This host is not permitted.' });
 
     const path = request.url.split('?')[0];
     const origin = request.headers.origin;

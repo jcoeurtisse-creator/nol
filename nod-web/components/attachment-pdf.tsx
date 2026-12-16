@@ -21,8 +21,8 @@ export const loadPreviewPdf: LoadPdf = async (url, signal) => {
   ]);
   signal.throwIfAborted();
   pdf.GlobalWorkerOptions.workerSrc = worker.default;
-  // Fetch through our api layer so X-nod-Account / session credentials are sent,
-  // instead of letting pdfjs do its own unauthenticated fetch.
+  // Fetch PDF bytes through our api layer so account/session credentials are sent.
+  // The worker fetch below is only for static decoder assets, never the PDF itself.
   const { apiBytes } = await import('../lib/api');
   const data = await apiBytes(url, 64 * 1024 * 1024, { signal });
   signal.throwIfAborted();
@@ -30,9 +30,10 @@ export const loadPreviewPdf: LoadPdf = async (url, signal) => {
     data,
     verbosity: 0,
     enableXfa: false,
-    useWasm: false,
-    useWorkerFetch: false,
-    maxImageSize: 16_777_216,
+    wasmUrl: '/pdfjs/wasm/',
+    useWasm: true,
+    useWorkerFetch: true,
+    maxImageSize: -1,
     canvasMaxAreaInBytes: 67_108_864,
   });
 };

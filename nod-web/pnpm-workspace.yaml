@@ -1,0 +1,5 @@
+overrides:
+  '@posthog/browser-common': 0.15.8
+  '@posthog/core': 1.71.5
+allowBuilds:
+  core-js: true

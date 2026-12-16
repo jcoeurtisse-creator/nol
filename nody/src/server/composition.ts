@@ -634,7 +634,9 @@ export function createDefaultAdapters(
           createChatSdkTransport(pool, { ...configured, WHATSAPP_ENABLED: 'false' }),
           createWhatsAppLinkedTransport({
             allowedNumber: configured.WHATSAPP_ALLOWED_NUMBER || undefined,
+            allowedNumbers: configured.WHATSAPP_ALLOWED_NUMBERS?.split(',').filter(Boolean),
             allowedLid: configured.WHATSAPP_ALLOWED_LID || undefined,
+            allowedLids: configured.WHATSAPP_ALLOWED_LIDS?.split(',').filter(Boolean),
             store: createChannelSessionStore({ pool, ownerId, keyStore }),
             onDrop: (drop) =>
               logFailure('channel_message_dropped', null, { provider: 'whatsapp', ...drop }),

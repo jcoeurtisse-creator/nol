@@ -119,11 +119,17 @@ export function createDockerWorkspace(options: {
   if (!container || container === 'none' || container === 'disabled')
     return {
       available: () => false,
-      writeArtifact: async () => {},
-      readArtifact: async () => new Uint8Array(),
-      open: () => { throw new Error('Workspace not available.'); },
+      writeArtifact: async () => { throw new Error('Workspace not available.'); },
+      readArtifact: async () => { throw new Error('Workspace not available.'); },
+      open: ({ threadId }) => ({
+        path: `/workspace/${threadIdentity(threadId)}`,
+        instructions:
+          'No isolated workspace is configured. Continue ordinary conversation normally; file and command tasks are unavailable.',
+        available: () => false,
+        async exec() { return { exitCode: 127 }; },
+      }),
       dispose: () => {},
-    } as unknown as Workspace;
+    };
   const command = (threadId: string, args: string[], input: CommandInput) =>
     runWorkspaceCommand({
       container: options.container,
